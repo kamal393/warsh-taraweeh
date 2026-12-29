@@ -1,0 +1,16 @@
+name: warsh_taraweeh
+publish_to: none
+version: 1.0.0+1
+environment:
+  sdk: ">=3.4.0 <4.0.0"
+dependencies:
+  flutter: {sdk: flutter}
+  shared_preferences: ^2.3.0
+  wakelock_plus: ^1.2.0
+  speech_to_text: ^7.0.0
+flutter:
+  uses-material-design: true
+  assets: [assets/data/]
+  fonts:
+    - family: Warsh
+      fonts: [{asset: assets/fonts/warsh.ttf}]
