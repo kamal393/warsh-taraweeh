@@ -18,3 +18,9 @@ m=open(p,encoding='utf-8').read()
 if 'RECORD_AUDIO' not in m:
     m=m.replace('<application','<uses-permission android:name="android.permission.INTERNET"/>\n<uses-permission android:name="android.permission.RECORD_AUDIO"/>\n<queries><intent><action android:name="android.speech.RecognitionService"/></intent></queries>\n<application',1)
     open(p,'w',encoding='utf-8').write(m.replace('android:label="warsh_taraweeh"','android:label="تراويح ورش"'))
+import glob, shutil
+if os.path.exists('icon.png'):
+    res='android/app/src/main/res/'
+    for f in glob.glob(res+'mipmap-*/ic_launcher.png'): os.remove(f)
+    os.makedirs(res+'mipmap-xxxhdpi', exist_ok=True)
+    shutil.copy('icon.png', res+'mipmap-xxxhdpi/ic_launcher.png')
