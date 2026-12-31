@@ -80,15 +80,98 @@ class Reader extends StatefulWidget {
 class _ReaderState extends State<Reader> {
   late final q = widget.q;
   late final p = widget.prefs;
-  bool get hasAthman => widget.athman != null;
+  late final Map<int, int> tm = loadTm();
+  bool get hasAthman => tm.isNotEmpty;
+
+  Map<int, int> loadTm() {
+    final m = <int, int>{
+      if (widget.athman != null)
+        for (var n = 0; n < 480; n++) n: widget.athman![n]
+    };
+    for (final e in p.getStringList('tm') ?? <String>[]) {
+      final x = e.split(':');
+      m[int.parse(x[0])] = int.parse(x[1]);
+    }
+    return m;
+  }
+
+  void saveTm() => p.setStringList('tm', [for (final e in tm.entries) '${e.key}:${e.value}']);
+
+  void changed(int i) {
+    saveTm();
+    setState(() { starts = makeStarts(); page = pageOf(i); });
+    if (byThumn) go(i);
+  }
+
+  Future<void> setThumn(int i) async {
+    var last = -1;
+    for (final e in tm.entries) {
+      if (e.value < i && e.key > last) last = e.key;
+    }
+    final next = (last + 1).clamp(0, 479);
+    var h = next ~/ 8 + 1, t = next % 8 + 1;
+    final ok = await showDialog<bool>(context: context, builder: (d) => StatefulBuilder(
+      builder: (d, set) => AlertDialog(
+        title: const Text('بداية ثمن'),
+        content: Row(mainAxisAlignment: MainAxisAlignment.spaceEvenly, children: [
+          const Text('الحزب'),
+          DropdownButton<int>(value: h, onChanged: (v) => set(() => h = v!),
+              items: [for (var n = 1; n <= 60; n++) DropdownMenuItem(value: n, child: Text('$n'))]),
+          const Text('الثمن'),
+          DropdownButton<int>(value: t, onChanged: (v) => set(() => t = v!),
+              items: [for (var n = 1; n <= 8; n++) DropdownMenuItem(value: n, child: Text('$n'))]),
+        ]),
+        actions: [FilledButton(onPressed: () => Navigator.pop(d, true), child: const Text('حفظ'))],
+      )));
+    if (ok != true) return;
+    final slot = (h - 1) * 8 + t - 1;
+    final bad = tm.entries.any((e) => e.value != i &&
+        ((e.key < slot && e.value > i) || (e.key > slot && e.value < i)));
+    if (bad) return say('الرقم لا يوافق ترتيب العلامات الأخرى');
+    tm.removeWhere((k, v) => v == i);
+    tm[slot] = i;
+    changed(i);
+  }
+
+  Future<void> paste(int i) async {
+    final text = (await Clipboard.getData('text/plain'))?.text ?? '';
+    var n = 0;
+    for (final l in text.split('\n')) {
+      final x = l.trim().split(',').map(int.tryParse).toList();
+      if (x.length != 3 || x.contains(null) || x[0]! < 0 || x[0]! > 479) continue;
+      final a = q.indexWhere((e) => e.sura == x[1] && e.no == x[2]);
+      if (a >= 0) { tm[x[0]!] = a; n++; }
+    }
+    say('تم استيراد $n ثمنا');
+    if (n > 0) changed(i);
+  }
+
+  void menu(int i) => showModalBottomSheet(context: context, builder: (c) {
+    Widget item(String label, VoidCallback f) =>
+        ListTile(title: Text(label), onTap: () { Navigator.pop(c); f(); });
+    return SafeArea(child: Column(mainAxisSize: MainAxisSize.min, children: [
+      item('علامة مرجعية (إضافة أو حذف)', () => mark(i)),
+      item('بداية ثمن', () => setThumn(i)),
+      if (tm.containsValue(i))
+        item('حذف بداية الثمن', () { tm.removeWhere((k, v) => v == i); changed(i); }),
+      item('نسخ جدول الأثمان (${tm.length})', () {
+        final keys = tm.keys.toList()..sort();
+        Clipboard.setData(ClipboardData(text: [
+          for (final k in keys) '$k,${q[tm[k]!].sura},${q[tm[k]!].no}'
+        ].join('\n')));
+        say('تم النسخ، احفظه في رسالة');
+      }),
+      item('لصق جدول محفوظ', () => paste(i)),
+    ]));
+  });
   late bool byThumn = hasAthman && (p.getBool('thumn') ?? true);
   late List<int> starts = makeStarts();
   List<int> makeStarts() => byThumn
-      ? widget.athman!
+      ? ({0, ...tm.values}.toList()..sort())
       : [for (var i = 0; i < q.length; i++) if (i == 0 || q[i].pg != q[i - 1].pg) i];
 
   void setMode(bool thumn) {
-    if (thumn && !hasAthman) return say('أضف جدول الأثمان أولا (athman.csv)');
+    if (thumn && !hasAthman) return say('اضغط مطولا على آية واختر: بداية ثمن');
     final i = starts[page];
     stop();
     byThumn = thumn;
@@ -114,8 +197,15 @@ class _ReaderState extends State<Reader> {
 
   int pageOf(int i) => starts.lastIndexWhere((s) => s <= i);
   int get end => page + 1 < starts.length ? starts[page + 1] : q.length;
+  String slotName(int i) {
+    for (final e in tm.entries) {
+      if (e.value == i) return thumnName(e.key);
+    }
+    return 'قبل أول ثمن معلّم';
+  }
+
   String title(int n) => byThumn
-      ? thumnName(n)
+      ? slotName(starts[n])
       : 'صفحة ${q[starts[n]].pg}، سورة ${q[starts[n]].name}';
 
   void save() {
@@ -160,11 +250,12 @@ class _ReaderState extends State<Reader> {
     final h = after(s, 'حزب'), t = after(s, 'ثمن') ?? after(s, 'الثمن'),
         a = after(s, 'ايه');
     if (h != null) {
-      if (!hasAthman) return say('أضف جدول الأثمان لتفعيل البحث بالحزب');
+      if (!hasAthman) return say('لم تعلّم أي ثمن بعد');
       final th = t ?? int.tryParse(RegExp(r'(\d+) من').firstMatch(s)?[1] ?? '') ?? 1;
       if (h < 1 || h > 60 || th < 1 || th > 8) return say('الحزب من 1 إلى 60 والثمن من 1 إلى 8');
-      final first = widget.athman![(h - 1) * 8 + (a == null ? th - 1 : 0)];
-      final limit = h == 60 ? q.length : widget.athman![h * 8];
+      final first = tm[(h - 1) * 8 + (a == null ? th - 1 : 0)];
+      if (first == null) return say('هذا الثمن غير معلّم بعد');
+      final limit = tm[h * 8] ?? q.length;
       if (a == null) return go(first);
       if (a < 1 || first + a > limit) return say('لا توجد هذه الآية في الحزب');
       return go(first + a - 1);
@@ -217,10 +308,9 @@ class _ReaderState extends State<Reader> {
             ]));
 
   void index() => sheet([
+        for (final n in tm.keys.toList()..sort()) (thumnName(n), tm[n]!),
         for (var i = 0; i < q.length; i++)
           if (i == 0 || q[i].sura != q[i - 1].sura) ('سورة ${q[i].name}', i),
-        if (hasAthman)
-          for (var n = 0; n < 480; n++) (thumnName(n), widget.athman![n]),
       ]);
 
   // تلوين علامات الوقف والسجدة
@@ -252,7 +342,7 @@ class _ReaderState extends State<Reader> {
       for (; i < end && q[i].sura == a.sura; i++) {
         final n = i;
         final t = '${q[n].text.replaceAll('\n', ' ').trim()} ';
-        final tap = LongPressGestureRecognizer()..onLongPress = () => mark(n);
+        final tap = LongPressGestureRecognizer()..onLongPress = () => menu(n);
         taps.add(tap);
         where[n] = (key, pos, pos + t.length);
         pos += t.length;
