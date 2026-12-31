@@ -4,7 +4,7 @@ def get(p): return u.urlopen(B+p, timeout=60).read()
 os.makedirs('assets/fonts', exist_ok=True)
 open('assets/fonts/warsh.ttf','wb').write(get('font/warsh.10.ttf'))
 d=json.loads(get('data/warshData_v10.json').decode('utf-8-sig'))
-q=[[int(a['sura_no']),int(str(a['aya_no'])),a['sura_name_ar'],a['aya_text']] for a in d]
+q=[[int(a['sura_no']),int(str(a['aya_no'])),a['sura_name_ar'],a['aya_text'],int(str(a['page']).split('-')[0])] for a in d]
 assert len(q)>6000 and q[-1][0]==114, 'بيانات ناقصة'
 json.dump(q,open('assets/data/quran.json','w',encoding='utf-8'),ensure_ascii=False)
 L=[l.strip() for l in open('assets/data/athman.csv',encoding='utf-8') if l.strip() and l[0]!='#']
