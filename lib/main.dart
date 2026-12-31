@@ -10,8 +10,8 @@ import 'package:wakelock_plus/wakelock_plus.dart';
 import 'search.dart';
 
 class Aya {
-  Aya(List j) : sura = j[0], no = j[1], name = j[2], text = j[3];
-  final int sura, no;
+  Aya(List j) : sura = j[0], no = j[1], name = j[2], text = j[3], pg = j.length > 4 ? j[4] : j[0];
+  final int sura, no, pg;
   final String name, text;
 }
 
@@ -80,9 +80,24 @@ class Reader extends StatefulWidget {
 class _ReaderState extends State<Reader> {
   late final q = widget.q;
   late final p = widget.prefs;
-  late final List<int> starts = widget.athman ??
-      [for (var i = 0; i < q.length; i++) if (i == 0 || q[i].sura != q[i - 1].sura) i];
   bool get hasAthman => widget.athman != null;
+  late bool byThumn = hasAthman && (p.getBool('thumn') ?? true);
+  late List<int> starts = makeStarts();
+  List<int> makeStarts() => byThumn
+      ? widget.athman!
+      : [for (var i = 0; i < q.length; i++) if (i == 0 || q[i].pg != q[i - 1].pg) i];
+
+  void setMode(bool thumn) {
+    if (thumn && !hasAthman) return say('أضف جدول الأثمان أولا (athman.csv)');
+    final i = starts[page];
+    stop();
+    byThumn = thumn;
+    starts = makeStarts();
+    p.setBool('thumn', thumn);
+    go(i);
+  }
+
+  String thumnName(int n) => 'الحزب ${n ~/ 8 + 1}، الثمن ${n % 8 + 1}';
   late int page = pageOf(p.getInt('aya') ?? 0);
   late double size = p.getDouble('size') ?? 30;
   late final scroll = ScrollController(initialScrollOffset: p.getDouble('off') ?? 0);
@@ -99,9 +114,9 @@ class _ReaderState extends State<Reader> {
 
   int pageOf(int i) => starts.lastIndexWhere((s) => s <= i);
   int get end => page + 1 < starts.length ? starts[page + 1] : q.length;
-  String title(int n) => hasAthman
-      ? 'الحزب ${n ~/ 8 + 1}، الثمن ${n % 8 + 1}'
-      : 'سورة ${q[starts[n]].name}';
+  String title(int n) => byThumn
+      ? thumnName(n)
+      : 'صفحة ${q[starts[n]].pg}، سورة ${q[starts[n]].name}';
 
   void save() {
     p.setInt('aya', starts[page]);
@@ -148,8 +163,8 @@ class _ReaderState extends State<Reader> {
       if (!hasAthman) return say('أضف جدول الأثمان لتفعيل البحث بالحزب');
       final th = t ?? int.tryParse(RegExp(r'(\d+) من').firstMatch(s)?[1] ?? '') ?? 1;
       if (h < 1 || h > 60 || th < 1 || th > 8) return say('الحزب من 1 إلى 60 والثمن من 1 إلى 8');
-      final first = starts[(h - 1) * 8 + (a == null ? th - 1 : 0)];
-      final limit = h == 60 ? q.length : starts[h * 8];
+      final first = widget.athman![(h - 1) * 8 + (a == null ? th - 1 : 0)];
+      final limit = h == 60 ? q.length : widget.athman![h * 8];
       if (a == null) return go(first);
       if (a < 1 || first + a > limit) return say('لا توجد هذه الآية في الحزب');
       return go(first + a - 1);
@@ -205,7 +220,7 @@ class _ReaderState extends State<Reader> {
         for (var i = 0; i < q.length; i++)
           if (i == 0 || q[i].sura != q[i - 1].sura) ('سورة ${q[i].name}', i),
         if (hasAthman)
-          for (var n = 0; n < 480; n++) (title(n), starts[n]),
+          for (var n = 0; n < 480; n++) (thumnName(n), widget.athman![n]),
       ]);
 
   // تلوين علامات الوقف والسجدة
@@ -295,7 +310,20 @@ class _ReaderState extends State<Reader> {
                 for (final m in marks.map(int.parse)) ('${q[m].name}، الآية ${q[m].no}', m)
               ])),
           btn(Icons.contrast, 'ليلي ونهاري', widget.toggle),
-        ]),
+        ], bottom: PreferredSize(
+          preferredSize: const Size.fromHeight(52),
+          child: Padding(
+            padding: const EdgeInsets.only(bottom: 6),
+            child: SegmentedButton<bool>(
+              segments: const [
+                ButtonSegment(value: true, label: Text('الثمن')),
+                ButtonSegment(value: false, label: Text('صفحة المصحف')),
+              ],
+              selected: {byThumn},
+              onSelectionChanged: (v) => setMode(v.first),
+            ),
+          ),
+        )),
         body: SafeArea(
           bottom: false,
           child: GestureDetector(
