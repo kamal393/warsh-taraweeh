@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:speech_to_text/speech_to_text.dart';
@@ -84,10 +86,16 @@ class _ReaderState extends State<Reader> {
   late int page = pageOf(p.getInt('aya') ?? 0);
   late double size = p.getDouble('size') ?? 30;
   late final scroll = ScrollController(initialScrollOffset: p.getDouble('off') ?? 0);
-  final keys = <int, GlobalKey>{};
+  final where = <int, (GlobalKey, int, int)>{};
+  final taps = <LongPressGestureRecognizer>[];
   final speech = SpeechToText();
   Timer? timer;
-  double speed = 0.6;
+  late int level = p.getInt('level') ?? 3;
+
+  void faster(int d) {
+    setState(() => level = (level + d).clamp(1, 10));
+    p.setInt('level', level);
+  }
 
   int pageOf(int i) => starts.lastIndexWhere((s) => s <= i);
   int get end => page + 1 < starts.length ? starts[page + 1] : q.length;
@@ -100,7 +108,12 @@ class _ReaderState extends State<Reader> {
     if (scroll.hasClients) p.setDouble('off', scroll.offset);
   }
 
-  void stop() { timer?.cancel(); timer = null; }
+  void stop() {
+    if (timer == null) return;
+    timer!.cancel();
+    timer = null;
+    SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+  }
 
   void go(int i) {
     stop();
@@ -109,17 +122,17 @@ class _ReaderState extends State<Reader> {
     p.setDouble('off', 0);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       scroll.jumpTo(0);
-      final c = keys[i]?.currentContext;
-      if (i != starts[page] && c != null) Scrollable.ensureVisible(c);
+      if (i != starts[page]) reveal(i);
     });
   }
 
   void auto() => setState(() {
-        if (timer != null) return stop();
+        if (timer != null) { stop(); save(); return; }
+        SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
         var pos = scroll.offset;
         timer = Timer.periodic(const Duration(milliseconds: 50), (_) {
           if ((pos - scroll.offset).abs() > 2) pos = scroll.offset;
-          pos += speed;
+          pos += level * 0.2;
           scroll.jumpTo(pos.clamp(0, scroll.position.maxScrollExtent));
           if (pos >= scroll.position.maxScrollExtent) setState(stop);
         });
@@ -204,27 +217,62 @@ class _ReaderState extends State<Reader> {
     return out;
   }
 
-  Widget aya(int i) {
-    final a = q[i];
-    final sajda = a.text.contains('\u06E9');
-    return GestureDetector(
-      key: keys[i] = GlobalKey(),
-      onLongPress: () => mark(i),
-      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        if (a.no == 1) Padding(padding: const EdgeInsets.all(12),
+  List<Widget> blocks() {
+    for (final r in taps) { r.dispose(); }
+    taps.clear();
+    where.clear();
+    final out = <Widget>[];
+    final saved = marks;
+    var i = starts[page];
+    while (i < end) {
+      final a = q[i];
+      final key = GlobalKey();
+      final parts = <TextSpan>[];
+      var pos = 0;
+      if (a.no == 1) {
+        out.add(Padding(padding: const EdgeInsets.all(12),
             child: Text('سورة ${a.name}', textAlign: TextAlign.center,
-                style: const TextStyle(color: gold, fontSize: 22))),
-        Container(
-          color: sajda ? gold.withOpacity(.16) : null,
-          padding: const EdgeInsets.symmetric(vertical: 4),
-          child: Text.rich(TextSpan(children: spans(a.text)),
-              textAlign: TextAlign.justify,
-              style: TextStyle(fontFamily: 'Warsh', fontSize: size, height: 1.9)),
-        ),
-        if (sajda) const Text('سجدة تلاوة', style: TextStyle(color: gold)),
-        if (marks.contains('$i')) const Icon(Icons.bookmark, color: gold, size: 18),
-      ]),
-    );
+                style: const TextStyle(color: gold, fontSize: 22))));
+      }
+      for (; i < end && q[i].sura == a.sura; i++) {
+        final n = i;
+        final t = '${q[n].text.replaceAll('\n', ' ').trim()} ';
+        final tap = LongPressGestureRecognizer()..onLongPress = () => mark(n);
+        taps.add(tap);
+        where[n] = (key, pos, pos + t.length);
+        pos += t.length;
+        final color = saved.contains('$n') ? gold.withOpacity(.35)
+            : t.contains('\u06E9') ? gold.withOpacity(.16) : null;
+        for (final x in spans(t)) {
+          parts.add(TextSpan(text: x.text, recognizer: tap,
+              style: TextStyle(color: x.style?.color, backgroundColor: color)));
+        }
+      }
+      out.add(Text.rich(TextSpan(children: parts), key: key,
+          textAlign: TextAlign.justify,
+          style: TextStyle(fontFamily: 'Warsh', fontSize: size, height: 1.9)));
+    }
+    return out;
+  }
+
+  void reveal(int i) {
+    final w = where[i];
+    if (w == null) return;
+    RenderParagraph? para;
+    void find(Element e) {
+      final r = e.renderObject;
+      if (r is RenderParagraph) { para ??= r; } else { e.visitChildren(find); }
+    }
+    w.$1.currentContext?.visitChildElements(find);
+    final self = w.$1.currentContext?.findRenderObject();
+    if (self is RenderParagraph) para = self;
+    if (para == null) return;
+    final box = para!.getBoxesForSelection(
+        TextSelection(baseOffset: w.$2, extentOffset: w.$3));
+    if (box.isEmpty) return;
+    final y = RenderAbstractViewport.of(para!)
+        .getOffsetToReveal(para!, 0, rect: box.first.toRect()).offset;
+    scroll.jumpTo(y.clamp(0, scroll.position.maxScrollExtent));
   }
 
   void zoom(double d) {
@@ -236,11 +284,11 @@ class _ReaderState extends State<Reader> {
       IconButton(icon: Icon(i), tooltip: tip, onPressed: f);
 
   @override
-  void dispose() { stop(); scroll.dispose(); super.dispose(); }
+  void dispose() { for (final r in taps) { r.dispose(); } stop(); scroll.dispose(); super.dispose(); }
 
   @override
   Widget build(BuildContext context) => Scaffold(
-        appBar: AppBar(title: Text(title(page), style: const TextStyle(fontSize: 17)), actions: [
+        appBar: timer != null ? null : AppBar(title: Text(title(page), style: const TextStyle(fontSize: 17)), actions: [
           btn(Icons.search, 'بحث', ask),
           btn(Icons.list, 'الفهرس', index),
           btn(Icons.bookmarks_outlined, 'العلامات', () => sheet([
@@ -248,22 +296,33 @@ class _ReaderState extends State<Reader> {
               ])),
           btn(Icons.contrast, 'ليلي ونهاري', widget.toggle),
         ]),
-        body: NotificationListener<ScrollEndNotification>(
+        body: SafeArea(
+          bottom: false,
+          child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onDoubleTap: () { if (timer == null) auto(); },
+          onTap: timer == null ? null : auto,
+          child: NotificationListener<ScrollEndNotification>(
           onNotification: (_) { if (timer == null) save(); return false; },
           child: SingleChildScrollView(
             controller: scroll,
             padding: const EdgeInsets.all(16),
             child: Column(crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [for (var i = starts[page]; i < end; i++) aya(i)]),
+                children: blocks()),
           ),
-        ),
+        ))),
         bottomNavigationBar: SafeArea(
-          child: Row(mainAxisAlignment: MainAxisAlignment.spaceEvenly, children: [
+          child: timer != null
+              ? Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+                  btn(Icons.remove, 'أبطأ', () => faster(-1)),
+                  Text('السرعة $level'),
+                  btn(Icons.add, 'أسرع', () => faster(1)),
+                  btn(Icons.pause, 'إيقاف', auto),
+                ])
+              : Row(mainAxisAlignment: MainAxisAlignment.spaceEvenly, children: [
             btn(Icons.arrow_back, 'السابق', page > 0 ? () => go(starts[page - 1]) : null),
             btn(Icons.text_decrease, 'تصغير', () => zoom(-2)),
-            GestureDetector(
-              onLongPress: () { speed = speed > 1.5 ? 0.3 : speed + 0.3; say('سرعة التمرير ${(speed / 0.3).round()}'); },
-              child: IconButton.filled(icon: Icon(timer == null ? Icons.play_arrow : Icons.pause), onPressed: auto)),
+            IconButton.filled(icon: Icon(timer == null ? Icons.play_arrow : Icons.pause), onPressed: auto),
             btn(Icons.text_increase, 'تكبير', () => zoom(2)),
             btn(Icons.arrow_forward, 'التالي', page + 1 < starts.length ? () => go(starts[page + 1]) : null),
           ]),
